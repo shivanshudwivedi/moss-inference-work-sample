@@ -1,0 +1,137 @@
+diff --git a/sdks/python/sdk/README.md b/sdks/python/sdk/README.md
+index 44f547b..e41c0fb 100644
+--- a/sdks/python/sdk/README.md
++++ b/sdks/python/sdk/README.md
+@@ -531,9 +531,9 @@ async with MossInference(
+ - Moss searches the indexes a call names in `indexes`, else those in an `X-Moss-Indexes` header, else none, and `indexes=[]` or `retrieve=False` skips the search. `default_headers` go with every call and `extra_headers` with one. Neither can set `Host`, `Content-Length` or `Transfer-Encoding`.
+ - `timeout` limits a whole call, stream included, and `idle_timeout` limits the wait for the response and each pause in it. Both are in seconds, and 0 or less turns one off. On the client, `timeout` is off by default and `idle_timeout` is 120, also when you pass `None`. `create` can change either for one call, where `None` keeps the client's.
+ - Moss can answer an identical request from its reply cache; `cache=False` always asks the model.
+-- `max_retries`, 2 by default, on the client or for one call, sends a call again after a connection failure or a `408`, `409`, `429` or `5xx`, waiting its `Retry-After` when it is 60 s or less, else 0.5 s doubled each time, within `timeout`. 0 turns it off.
++- `max_retries`, 2 by default, on the client or for one call, sends a call again after a connection failure or a `408`, `409`, `429` or `5xx`, honoring a numeric `Retry-After` of up to 60 s. A longer delay returns the error and its `retry_after` immediately. With no numeric delay, backoff starts at 0.5 s and doubles, within `timeout`. 0 turns it off.
+ - A stream ends after `response.completed`, or `response.incomplete` for a response cut by `max_output_tokens`, whose `status` is then `incomplete`. Leaving a stream early, with `break` or `aclose()`, closes the connection and stops the model. A cancelled task does the same and raises `CancelledError`.
+-- Failures raise `inference.InferenceError` with `status`, `type` (such as `authentication_error`, `rate_limit_error`, `model_error`, `timeout`, `connection_error` or `incomplete_stream`) and `message`. A `response.failed` event raises it too. Once the service has answered, `request_id` holds its `X-Moss-Request-Id`, `code` its error code, such as `rate_limit_exceeded`, and `retry_after` the seconds an error response asks you to wait in `Retry-After`. Each is `None` when absent, and a stream and a `Response` have a `request_id` too. A redirect is an error too, so your credentials never reach another URL.
++- Failures raise `inference.InferenceError` with `status`, `type` (such as `authentication_error`, `rate_limit_error`, `model_error`, `timeout`, `connection_error` or `incomplete_stream`) and `message`. A `response.failed` event raises it too. Once the service has answered, `request_id` holds its `X-Moss-Request-Id`, `code` its error code, such as `rate_limit_exceeded`, and `retry_after` the seconds an error response asks you to wait in `Retry-After`. Each is `None` when absent, and a stream and a `Response` have a `request_id` too. Their optional `retrieval_ms` carries the gateway retrieval timing in milliseconds. A redirect is an error too, so your credentials never reach another URL.
+ - Calls go to `https://inference.moss.dev/v1`. To call another gateway, set `MOSS_INFERENCE_URL` to its base URL, such as `https://gateway.example.com/v1`, and `/responses` goes after it. A client reads the variable when you build it, and raises `InferenceError` for a value that is not an `http` or `https` URL with a host and no user info, query or fragment.
+ 
+ ### Tool calls
+@@ -652,7 +652,7 @@ with MossInferenceSync("your-project-id", "your-project-key") as client:
+ ```
+ 
+ - Only the arguments you pass are sent. The gateway picks the `model`, `effort` and limits you leave out, and refuses a field it does not know. `model` is a name of the Moss catalog, sent as is, and `extra_body` adds body fields.
+-- With `output_schema` the gateway checks the answer, and `verification.passed` is `False`, with `problems`, when it does not match. `result` comes back either way. `Task[T]` types `result.output` as `T`, such as a `TypedDict`, and the SDK does not check it.
++- With `output_schema` the gateway checks the answer, and `verification.passed` is `False`, with `problems`, when it does not match. `result` comes back either way. `Task[T]` types `result.output` as `T`, such as a `TypedDict`, and the SDK does not check it. Use `task.verified_output()` to require a completed, schema-verified result before consuming it.
+ - `usage` holds the model calls, tokens and `cost_usd`, and its `raw` every field the gateway sent, such as `browser_minutes`. A task's `raw` is the whole task as it came.
+ - `run` and `wait` return a `failed` task too, so read `status` and `error`. Their `timeout` limits the wait, in seconds, and is off by default. Past it, they raise `InferenceError` with type `timeout` and the task goes on, so wait again or cancel it. They poll every `poll_interval` seconds, 2 by default. `run` checks both before it creates the task. Once the task exists, their errors carry its `task_id`, so a task that `run` created can still be read or cancelled.
+ - `cancel` stops a queued task at once. A running task comes back with `cancel_requested=True` and ends `cancelled` soon after.
+diff --git a/sdks/python/sdk/src/moss/inference.py b/sdks/python/sdk/src/moss/inference.py
+index 3c3b440..4d63eff 100644
+--- a/sdks/python/sdk/src/moss/inference.py
++++ b/sdks/python/sdk/src/moss/inference.py
+@@ -260,6 +260,7 @@ class Response:
+     metadata: dict[str, str] | None = None
+     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+     request_id: str | None = field(default=None, repr=False, compare=False)
++    retrieval_ms: float | None = field(default=None, compare=False)
+ 
+     @property
+     def output_text(self) -> str:
+@@ -435,6 +436,25 @@ class Task(Generic[_Output]):
+     files_expire_at: str | None = None
+     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+ 
++    def verified_output(self) -> _Output:
++        """Read a completed task's schema-verified output. Check factual accuracy separately."""
++        verification = self.verification
++        if (
++            self.status == "completed"
++            and verification is not None
++            and verification.method == "output_schema"
++            and verification.passed is True
++            and self.result is not None
++            and self.result.output is not None
++        ):
++            return self.result.output
++        problems = verification.problems if verification else None
++        detail = ", ".join(problems) if problems else f"status={self.status}"
++        raise InferenceError(
++            f"No verified structured output ({detail})",
++            type="task_output_error", code="output_unverified", task_id=self.id,
++        )
++
+ 
+ @dataclass(frozen=True, kw_only=True)
+ class TaskFile:
+@@ -480,6 +500,11 @@ class ResponseStream:
+ 
+     def __init__(self, response: httpx.Response, deadline: float | None) -> None:
+         self.request_id: str | None = response.headers.get("x-moss-request-id") or None
++        try:
++            timing = float(response.headers.get("x-moss-retrieve-ms", ""))
++        except ValueError:
++            timing = math.nan
++        self.retrieval_ms = timing if math.isfinite(timing) and timing >= 0 else None
+         self._response = response
+         self._lines = self._split(response.aiter_bytes())
+         self._deadline = deadline
+@@ -593,7 +618,7 @@ class ResponseStream:
+             message = str(error.get("message") or "The response failed")
+             reason = error.get("type") if failed else None
+             raise self._error(message, str(reason or "model_error"), _code(error))
+-        typed = _event(event, self.request_id)
++        typed = _event(event, self.request_id, self.retrieval_ms)
+         self._stepped = self._stepped or isinstance(typed.item, McpCall)
+         if kind in ("response.completed", "response.incomplete"):
+             self._final = typed.response
+@@ -1826,7 +1851,8 @@ async def _retry(
+     `response` is None for a connection failure, else it is closed to go again.
+     `x-should-retry` decides when it is `true` or `false`, and else its status:
+     one of `statuses` or a 5xx.
+-    The wait is a `Retry-After` of at most 60 s, else 0.5 s doubled for each attempt,
++    A numeric `Retry-After` above 60 s returns the error to the caller immediately.
++    Otherwise use the given delay or 0.5 s doubled for each attempt,
+     at most 8 s and up to a quarter less at random. A wait past `deadline` gives False.
+     """
+     if attempt >= retries:
+@@ -1839,8 +1865,10 @@ async def _retry(
+         if not {"true": True, "false": False}.get(should, again):
+             return False
+         after = _seconds(response.headers.get("retry-after", ""))
++        if after is not None and after > 60:
++            return False
+     wait = min(0.5 * 2 ** min(attempt, 4), 8.0) * (1 - random.random() / 4)
+-    wait = after if after is not None and after <= 60 else wait
++    wait = after if after is not None else wait
+     if deadline is not None and asyncio.get_running_loop().time() + wait >= deadline:
+         return False
+     if response is not None:
+@@ -1975,19 +2003,19 @@ _ITEMS: dict[Any, Any] = {
+ }
+ 
+ 
+-def _event(data: dict[str, Any], request_id: str | None) -> ResponseStreamEvent:
++def _event(data: dict[str, Any], request_id: str | None, retrieval_ms: float | None) -> ResponseStreamEvent:
+     """An event from a decoded event, without its unknown or null keys."""
+     names = ("type", "sequence_number", "output_index", "item_id", "content_index")
+     known = _known(data, *names, "delta", "text", "arguments")
+     response = data.get("response")
+     if isinstance(response, dict):
+-        known["response"] = _response(response, request_id)
++        known["response"] = _response(response, request_id, retrieval_ms)
+     if isinstance(data.get("item"), dict):
+         known["item"] = _item(data["item"])
+     return ResponseStreamEvent(**known, raw=data)
+ 
+ 
+-def _response(data: dict[str, Any], request_id: str | None) -> Response:
++def _response(data: dict[str, Any], request_id: str | None, retrieval_ms: float | None) -> Response:
+     """A response from its decoded object."""
+     usage = data.get("usage")
+     if usage is not None:
+@@ -2012,6 +2040,7 @@ def _response(data: dict[str, Any], request_id: str | None) -> Response:
+         incomplete_details=_typed(IncompleteDetails, data.get("incomplete_details")),
+         raw=data,
+         request_id=request_id,
++        retrieval_ms=retrieval_ms,
+     )
+ 
+ 

@@ -1,0 +1,11 @@
+{
+  "execution": {
+    "succeeded": 2,
+    "total_runs": 2
+  },
+  "structured_output": {
+    "passed": 1,
+    "assessed_runs": 2,
+    "unassessed_runs": 0
+  }
+}

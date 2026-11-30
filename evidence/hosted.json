@@ -1,0 +1,44 @@
+{
+  "observed_date": "2026-11-29",
+  "source": "Transcribed from the signed-in Moss portal. These are displayed measurements, not raw HTTP payloads.",
+  "portal": {
+    "index": "agent-memory-context",
+    "sample_documents": 75,
+    "sample_query": "configure SSO",
+    "browser_search_display": "<1 ms",
+    "lookup_results": ["Settings > Security > Single Sign-On", "Verify the domain before enforcing SSO."]
+  },
+  "inference": {
+    "surface": "Playground",
+    "model": "Fastlane 1",
+    "retrieval": "enabled; all indexes selected, one index available",
+    "prompt": "According to the sample help center, where do I configure SSO, and what must I verify before enforcing it? Answer in one sentence.",
+    "reply": "To configure SSO, navigate to Settings > Security > Single Sign-On, and you must verify your domain before enforcing it.",
+    "retrieval_ms": 17, "first_token_ms": 157, "total_ms": 291,
+    "input_tokens": 445, "output_tokens": 26
+  },
+  "task_settings": {
+    "surface": "Tasks > New task",
+    "model": "Moss Balanced",
+    "goal": "Read the main heading on the start page and return its exact text in the heading field.",
+    "start_url": "https://example.com",
+    "time_limit_seconds": 120,
+    "model_budget_usd": 0.25,
+    "baseline_schema": {"type":"object","properties":{"heading":{"type":"string"}},"required":["heading"],"additionalProperties":false},
+    "conflict_schema_change": {"properties":{"heading":{"type":"string","enum":["Example Orchard"]}}},
+    "source_page_check": "Chrome showed Example Domain as the page title, the English notice as body text and no heading in the accessibility tree. The goal did not specify how to handle a missing heading."
+  },
+  "tasks": [
+    {
+      "case": "string field", "portal_status": "Succeeded", "schema_result": "Matches the schema",
+      "result": {"heading":"This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes."},
+      "elapsed_seconds": 30, "displayed_spend_usd": 0.072, "steps": 5, "tokens": 80183
+    },
+    {
+      "case": "conflicting enum", "portal_status": "Succeeded", "schema_result": "Doesn't match the schema",
+      "result": {"heading":null}, "problems":["$.heading: expected string"],
+      "elapsed_seconds": 25, "displayed_spend_usd": 0.068, "steps": 4, "tokens": 66218
+    }
+  ],
+  "dashboard": {"tasks":2,"success_rate_pct":100,"succeeded":2,"median_time_seconds":27,"displayed_spend_usd":0.14}
+}

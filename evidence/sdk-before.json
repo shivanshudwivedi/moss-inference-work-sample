@@ -1,0 +1,27 @@
+{
+  "sdk": "upstream",
+  "source": "local HTTP fixtures, no hosted requests",
+  "task_run": {
+    "status": "completed",
+    "verification_passed": false,
+    "accessor_error": null,
+    "returned_output": {}
+  },
+  "inference": {
+    "fixture_retrieval_ms": 17,
+    "returned_request_id": "fixture-1",
+    "returned_retrieval_ms": null,
+    "stream_retrieval_ms": null,
+    "raw_body": {
+      "status": "completed"
+    }
+  },
+  "retry": {
+    "requested_wait_seconds": 120,
+    "attempt_offsets_seconds": [
+      0.0,
+      0.432,
+      1.215
+    ]
+  }
+}
